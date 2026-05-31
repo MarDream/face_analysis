@@ -1,0 +1,30 @@
+# FastAPI 框架
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+python-multipart==0.0.6
+
+# 数据库
+sqlalchemy==2.0.23
+asyncpg==0.29.0
+alembic==1.13.0
+
+# Redis
+redis==5.0.1
+
+# 数据验证
+pydantic==2.5.2
+pydantic-settings==2.1.0
+
+# 人脸识别
+insightface==0.7.3
+onnxruntime==1.16.3
+opencv-python==4.8.1.78
+numpy==1.26.2
+
+# 图像处理
+Pillow==10.1.0
+
+# 工具
+python-jose[cryptography]==3.3.0
+passlib[bcrypt]==1.7.4
+aiofiles==23.2.1
