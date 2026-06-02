@@ -49,14 +49,26 @@ class Settings(BaseSettings):
 
     # 视频处理配置
     DEFAULT_SAMPLE_RATE: int = 2              # 多人脸任务默认采样帧率
-    SINGLE_FACE_SAMPLE_RATE: int = 2         # 单人脸任务默认采样帧率（优化后提升）
+    SINGLE_FACE_SAMPLE_RATE: int = 2          # 单人脸任务默认采样帧率
+    SINGLE_FACE_TRACKING_SAMPLE_RATE: int = 6  # 单人脸锁定目标后的高频采样帧率
     VIDEO_DETECTION_SIZE: int = 640           # 视频分析专用检测输入尺寸（优化后提升，捕获远景）
     ROI_EXPAND_RATIO: float = 0.35            # 局部 ROI 检测时的扩展比例
+    TARGET_TRACK_ROI_EXPAND_RATIO: float = 0.85  # 目标短时丢失时的 ROI 扩展比例
+    TARGET_TRACK_FEATURE_EXPAND_RATIO: float = 0.6  # 轨迹特征点提取区域扩展比例
+    TARGET_TRACK_HOLD_DURATION: float = 0.8   # 检测缺失后短时保持“仍在场”的时长
+    TARGET_TRACK_MAX_LOST_DURATION: float = 1.8  # 最近确认目标后的最长连续跟踪时长
+    TARGET_TRACK_MIN_POINTS: int = 6          # 光流跟踪最少特征点数量
+    TARGET_TRACK_MAX_CENTER_SHIFT: float = 1.35  # 与上一目标框中心最大位移比例
+    SINGLE_FACE_REENTRY_BURST_INTERVAL: float = 2.5  # 单目标重入探测周期（秒）
+    SINGLE_FACE_REENTRY_BURST_DURATION: float = 0.8  # 单目标重入探测持续时间（秒）
+    SINGLE_FACE_SEGMENT_MERGE_GAP: float = 0.9  # 单目标结果段合并间隔（秒）
     MIN_SEGMENT_DURATION: float = 0.3         # 最小段持续时间(秒)（优化后降低，捕获短片段）
     VOTE_WINDOW_SIZE: int = 5                 # 多帧投票窗口大小
+    VOTE_WINDOW_DURATION: float = 1.2         # 多帧投票时间窗口（秒）
     VOTE_THRESHOLD: float = 0.5               # 投票阈值（优化后降低，放宽通过条件）
     MAX_GAP_DURATION: float = 0.5             # 最大允许间隔(秒)（优化后放宽）
     CONFIRM_THRESHOLD: int = 2                # 连续帧确认阈值（优化后降低，减少漏检）
+    CONFIRM_MIN_DURATION: float = 0.45        # 连续确认最短持续时间（秒）
     MIN_QUALITY_SCORE: float = 0.35           # 最低图像质量分数（优化后降低，减少误过滤）
 
     # CORS 配置

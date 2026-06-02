@@ -11,6 +11,7 @@ from app.core.matcher import (
     MatchResultBatch,
     compare,
     cosine_similarity,
+    normalize_embedding,
 )
 from app.core.quality import assess_image_quality, filter_low_quality_frames
 from app.core.temporal import (
@@ -37,6 +38,7 @@ __all__ = [
     "MatchResultBatch",
     "compare",
     "cosine_similarity",
+    "normalize_embedding",
     # temporal
     "FrameResult",
     "TimeSegment",

@@ -27,6 +27,7 @@ export interface TaskInfo {
   id: string
   status: TaskStatus
   progress: number
+  video_size_bytes?: number
   created_at: string
   started_at?: string
   completed_at?: string

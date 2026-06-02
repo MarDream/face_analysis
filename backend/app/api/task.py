@@ -73,6 +73,17 @@ def _task_updated_at(task: Task):
     return task.completed_at or task.started_at or task.created_at
 
 
+def _get_video_size_bytes(video_path: str | None) -> int | None:
+    """获取视频文件大小（字节）。"""
+    if not video_path or not os.path.exists(video_path):
+        return None
+
+    try:
+        return os.path.getsize(video_path)
+    except OSError:
+        return None
+
+
 def _serialize_task(task: Task, results: list = None, face_names: list = None) -> TaskStatusResponse:
     """统一序列化任务响应。"""
     # 计算分析时长（秒）
@@ -108,6 +119,7 @@ def _serialize_task(task: Task, results: list = None, face_names: list = None) -
         status=task.status,
         progress=round(task.progress or 0.0, 1),
         video_name=task.video_name,
+        video_size_bytes=_get_video_size_bytes(task.video_path),
         face_ids=task.face_ids or [],
         face_names=face_names or [],
         created_at=task.created_at,
@@ -518,6 +530,7 @@ async def reanalyze_task(
             status=new_task.status,
             progress=new_task.progress,
             video_name=new_task.video_name,
+            video_size_bytes=_get_video_size_bytes(new_task.video_path),
             face_ids=new_task.face_ids or [],
             created_at=new_task.created_at,
             updated_at=new_task.created_at,

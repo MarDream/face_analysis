@@ -13,6 +13,24 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
+def normalize_embedding(embedding: np.ndarray | None) -> np.ndarray | None:
+    """
+    Return a float32 L2-normalized embedding, or None for invalid input.
+
+    Video matching uses dot products in several hot paths, so this helper keeps
+    the normalized-vector contract explicit at the boundary.
+    """
+    if embedding is None:
+        return None
+
+    emb = np.asarray(embedding, dtype=np.float32)
+    norm = np.linalg.norm(emb)
+    if norm < 1e-6:
+        logger.warning("特征向量范数接近零，忽略该向量")
+        return None
+    return (emb / norm).astype(np.float32)
+
+
 @dataclass
 class MatchResult:
     """单次比对结果"""

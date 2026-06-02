@@ -22,6 +22,11 @@
             </template>
           </el-table-column>
           <el-table-column prop="video_name" label="视频名称" min-width="160" show-overflow-tooltip />
+          <el-table-column label="视频大小" width="110" align="center">
+            <template #default="{ row }">
+              {{ formatFileSize(row.video_size_bytes) }}
+            </template>
+          </el-table-column>
           <el-table-column label="状态" width="100">
             <template #default="{ row }">
               <el-tag :type="getStatusType(row.status)" size="small">
@@ -29,25 +34,31 @@
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="进度" width="100">
+          <el-table-column label="进度" width="90" align="center">
             <template #default="{ row }">
-              <!-- 处理中状态：显示转圈图标 -->
-              <div v-if="row.status === 'processing' || row.status === 'running'" class="progress-loading">
-                <el-icon class="loading-icon"><Loading /></el-icon>
-                <span>{{ row.progress.toFixed(0) }}%</span>
+              <div class="progress-cell">
+                <!-- 处理中/运行中：圆形进度条 + 旋转动画 -->
+                <el-progress
+                  v-if="row.status === 'processing' || row.status === 'running'"
+                  type="circle"
+                  :percentage="row.progress"
+                  :stroke-width="4"
+                  :width="36"
+                  :show-text="false"
+                  class="circle-progress"
+                />
+                <!-- 圆形进度条内部显示百分比 -->
+                <span v-if="row.status === 'processing' || row.status === 'running'" class="progress-text">
+                  {{ row.progress.toFixed(0) }}%
+                </span>
+                <!-- 完成状态：绿色对勾 -->
+                <el-icon v-else-if="row.status === 'completed'" class="complete-icon"><CircleCheck /></el-icon>
+                <!-- 失败/取消：显示状态图标 -->
+                <el-icon v-else-if="row.status === 'failed'" class="fail-icon"><CircleClose /></el-icon>
+                <el-icon v-else-if="row.status === 'cancelled'" class="cancel-icon"><Warning /></el-icon>
+                <!-- 等待中：显示横线 -->
+                <span v-else-if="row.status === 'pending'" class="pending-text">-</span>
               </div>
-              <!-- 完成状态：显示绿色对勾 -->
-              <div v-else-if="row.status === 'completed'" class="progress-complete">
-                <el-icon class="complete-icon"><CircleCheck /></el-icon>
-              </div>
-              <!-- 其他状态：显示进度条 -->
-              <el-progress
-                v-else
-                :percentage="row.progress"
-                :status="getProgressStatus(row.status)"
-                :stroke-width="6"
-                size="small"
-              />
             </template>
           </el-table-column>
           <el-table-column label="人脸" min-width="140">
@@ -161,10 +172,15 @@
             </el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="进度">
-            <el-progress
-              :percentage="taskInfo?.progress || 0"
-              :status="getProgressStatus(taskInfo?.status)"
-            />
+            <div class="detail-progress">
+              <el-progress
+                type="circle"
+                :percentage="taskInfo?.progress || 0"
+                :stroke-width="4"
+                :width="50"
+                :status="getProgressStatus(taskInfo?.status)"
+              />
+            </div>
           </el-descriptions-item>
           <el-descriptions-item label="视频名称">
             {{ taskInfo?.video_name || '-' }}
@@ -311,11 +327,15 @@
             ref="videoRef"
             :src="result.video_url"
             controls
+            preload="auto"
+            crossorigin="anonymous"
             class="video-element"
             @timeupdate="onTimeUpdate"
             @play="onPlay"
             @pause="onPause"
             @ended="onVideoEnded"
+            @error="onVideoError"
+            @loadeddata="onVideoLoaded"
           />
         </div>
       </el-card>
@@ -324,10 +344,10 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { View, Close, Delete, Refresh, Loading, CircleCheck } from '@element-plus/icons-vue'
+import { View, Close, Delete, Refresh, CircleCheck, CircleClose, Warning } from '@element-plus/icons-vue'
 import { useAppStore } from '@/stores/app'
 import type { TaskInfo, TaskResult as TaskResultType, TaskStatus, TimeSegment } from '@/types'
 import { cancelTask, deleteTask, reanalyzeTask } from '@/api/task'
@@ -372,11 +392,14 @@ const videoContainerRef = ref<HTMLElement | null>(null)
 const currentSegment = ref<TimeSegment | null>(null)
 const currentPlayingFaceId = ref<string | null>(null)
 const isUserPlaying = ref(false)  // 标记用户是否手动播放
+const isStartingSegmentPlayback = ref(false) // 标记程序化分段播放，避免误判为手动播放
 
 const taskId = computed(() => route.params.taskId as string | undefined)
 const tasks = computed(() => store.tasks)
 const taskInfo = ref<TaskInfo | null>(null)
 const result = ref<TaskResultType | null>(null)
+let taskListTimer: number | null = null
+let taskDetailTimer: number | null = null
 
 const detectedFaceCount = computed(() =>
   result.value?.results.filter((item) => item.exists).length || 0
@@ -390,16 +413,39 @@ onMounted(() => {
   }
 })
 
+onUnmounted(() => {
+  stopTaskListPolling()
+  stopTaskDetailPolling()
+})
+
 watch(
   () => route.params.taskId,
   (newId) => {
+    stopTaskDetailPolling()
+    stopTaskListPolling()
     if (newId) {
       loadTaskDetail(newId as string)
     } else {
       taskInfo.value = null
       result.value = null
+      refreshTasks()
     }
   }
+)
+
+watch(
+  tasks,
+  (value) => {
+    if (!taskId.value) {
+      const hasActiveTask = value.some((task) => isActiveTaskStatus(task.status))
+      if (hasActiveTask) {
+        startTaskListPolling()
+      } else {
+        stopTaskListPolling()
+      }
+    }
+  },
+  { deep: true }
 )
 
 async function refreshTasks() {
@@ -424,10 +470,85 @@ async function loadTaskDetail(id: string) {
       const resultRes = await store.fetchTaskResult(id)
       result.value = resultRes || null
     }
+
+    if (taskRes && isActiveTaskStatus(taskRes.status)) {
+      startTaskDetailPolling(id)
+    } else {
+      stopTaskDetailPolling()
+    }
   } catch (error) {
     ElMessage.error('获取任务详情失败')
   } finally {
     loading.value = false
+  }
+}
+
+function isActiveTaskStatus(status?: TaskStatus) {
+  return status === 'pending' || status === 'processing' || status === 'running'
+}
+
+function startTaskListPolling() {
+  if (taskListTimer) return
+
+  taskListTimer = window.setInterval(async () => {
+    if (taskId.value) {
+      stopTaskListPolling()
+      return
+    }
+
+    try {
+      await store.fetchTasks()
+    } catch (error) {
+      console.error('轮询任务列表失败:', error)
+    }
+  }, 2000)
+}
+
+function stopTaskListPolling() {
+  if (taskListTimer) {
+    clearInterval(taskListTimer)
+    taskListTimer = null
+  }
+}
+
+function startTaskDetailPolling(id: string) {
+  stopTaskDetailPolling()
+
+  taskDetailTimer = window.setInterval(async () => {
+    if (!taskId.value || taskId.value !== id) {
+      stopTaskDetailPolling()
+      return
+    }
+
+    try {
+      const latestTask = await store.fetchTask(id)
+      taskInfo.value = latestTask || null
+
+      if (!latestTask) {
+        stopTaskDetailPolling()
+        return
+      }
+
+      if (latestTask.status === 'completed') {
+        const resultRes = await store.fetchTaskResult(id)
+        result.value = resultRes || null
+        stopTaskDetailPolling()
+        return
+      }
+
+      if (!isActiveTaskStatus(latestTask.status)) {
+        stopTaskDetailPolling()
+      }
+    } catch (error) {
+      console.error('轮询任务详情失败:', error)
+    }
+  }, 1000)
+}
+
+function stopTaskDetailPolling() {
+  if (taskDetailTimer) {
+    clearInterval(taskDetailTimer)
+    taskDetailTimer = null
   }
 }
 
@@ -625,6 +746,22 @@ function formatDuration(seconds?: number): string {
   return `${hours}时${remainMins}分`
 }
 
+function formatFileSize(bytes?: number): string {
+  if (!bytes || bytes <= 0) return '-'
+
+  const kb = 1024
+  const mb = kb * 1024
+  const gb = mb * 1024
+
+  if (bytes >= gb) {
+    return `${(bytes / gb).toFixed(2)} GB`
+  }
+  if (bytes >= mb) {
+    return `${(bytes / mb).toFixed(1)} MB`
+  }
+  return `${(bytes / kb).toFixed(1)} KB`
+}
+
 // 播放指定分段
 function playSegment(segment: TimeSegment) {
   const video = videoRef.value
@@ -632,6 +769,7 @@ function playSegment(segment: TimeSegment) {
 
   // 重置用户播放标记
   isUserPlaying.value = false
+  isStartingSegmentPlayback.value = true
 
   // 设置当前播放的分段信息
   currentSegment.value = segment
@@ -643,6 +781,7 @@ function playSegment(segment: TimeSegment) {
   // 跳转到分段开始时间并播放
   video.currentTime = segment.start
   video.play().catch(err => {
+    isStartingSegmentPlayback.value = false
     console.error('播放失败:', err)
     ElMessage.error('视频播放失败')
   })
@@ -687,12 +826,19 @@ function onTimeUpdate() {
 
   // 如果当前时间已经超过分段结束时间（减去容差），自动暂停
   if (currentTime >= endTime - epsilon) {
+    video.currentTime = endTime
     video.pause()
+    clearSegmentPlaybackState()
   }
 }
 
 // 视频播放事件 - 检测用户手动播放
 function onPlay() {
+  if (isStartingSegmentPlayback.value) {
+    isStartingSegmentPlayback.value = false
+    return
+  }
+
   // 用户手动点击播放，设置标记不再自动暂停
   isUserPlaying.value = true
 }
@@ -701,13 +847,31 @@ function onPlay() {
 function onPause() {
   // 用户手动暂停，重置标记（下次段尾仍可自动暂停）
   isUserPlaying.value = false
+  isStartingSegmentPlayback.value = false
 }
 
 // 视频播放结束回调
 function onVideoEnded() {
   // 播放结束后清除状态
+  clearSegmentPlaybackState()
+}
+
+function clearSegmentPlaybackState() {
   currentSegment.value = null
   currentPlayingFaceId.value = null
+  isUserPlaying.value = false
+  isStartingSegmentPlayback.value = false
+}
+
+// 视频加载完成
+function onVideoLoaded() {
+  console.log('视频已加载')
+}
+
+// 视频加载错误
+function onVideoError(e: Event) {
+  const video = e.target as HTMLVideoElement
+  console.error('视频加载错误:', video.error)
 }
 
 // 滚动到视频播放器位置
@@ -805,36 +969,69 @@ function scrollToVideoPlayer() {
   margin: 0;
 }
 
-/* 处理中状态 - 转圈图标 */
-.progress-loading {
+/* 进度单元格 - 统一居中 */
+.progress-cell {
   display: flex;
   align-items: center;
-  gap: 4px;
+  justify-content: center;
+  position: relative;
+  width: 100%;
+  height: 100%;
+}
+
+/* 圆形进度条容器 */
+.circle-progress {
+  position: absolute;
+}
+
+/* 圆形进度条内文字（百分比） */
+.progress-text {
+  position: relative;
+  z-index: 1;
+  font-size: 9px;
+  font-weight: 500;
   color: var(--el-color-primary);
 }
 
-.loading-icon {
-  animation: rotate 1s linear infinite;
-}
-
-@keyframes rotate {
-  from {
-    transform: rotate(0deg);
-  }
-  to {
-    transform: rotate(360deg);
-  }
-}
-
 /* 完成状态 - 绿色对勾 */
-.progress-complete {
+.complete-icon {
+  font-size: 20px;
+  color: var(--el-color-success);
+}
+
+/* 失败状态 - 红色叉号 */
+.fail-icon {
+  font-size: 20px;
+  color: var(--el-color-danger);
+}
+
+/* 取消状态 - 警告图标 */
+.cancel-icon {
+  font-size: 20px;
+  color: var(--el-color-warning);
+}
+
+/* 等待状态 - 横线 */
+.pending-text {
+  color: var(--el-color-info);
+  font-size: 14px;
+}
+
+/* 详情页进度圆圈 */
+.detail-progress {
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
-.complete-icon {
-  font-size: 20px;
+.detail-progress :deep(.el-progress__text) {
+  font-size: 18px !important;
+  font-weight: 700;
+}
+
+.detail-progress :deep(.el-progress__text svg) {
+  width: 22px;
+  height: 22px;
   color: var(--el-color-success);
 }
 

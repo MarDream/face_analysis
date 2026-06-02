@@ -20,6 +20,7 @@ class TaskStatusResponse(BaseModel):
     status: str
     progress: float
     video_name: Optional[str]
+    video_size_bytes: Optional[int] = None
     face_ids: List[UUID] = Field(default_factory=list)
     face_names: List[str] = Field(default_factory=list)  # 人脸姓名列表
     created_at: datetime

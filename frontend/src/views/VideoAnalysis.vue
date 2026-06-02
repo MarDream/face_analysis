@@ -112,36 +112,116 @@
       <el-button size="large" @click="handleReset">重置</el-button>
     </div>
 
-    <!-- 分析进度对话框 -->
+    <!-- 分析进度对话框 - 时间轴版本 -->
     <el-dialog
       v-model="showProgress"
-      title="分析进行中"
+      title="视频分析"
       :close-on-click-modal="false"
       :close-on-press-escape="false"
-      :show-close="false"
-      width="400px"
+      :show-close="true"
+      width="600px"
+      @close="handleDialogClose"
     >
-      <div class="progress-content">
-        <el-progress
-          :percentage="progress"
-          :status="progressStatus"
-          :stroke-width="20"
-          striped
-          striped-flow
-        />
-        <p class="progress-text">{{ progressText }}</p>
+      <div class="timeline-container">
+        <!-- 时间轴步骤 -->
+        <el-steps :active="currentStep" finish-status="success" align-center>
+          <el-step title="上传视频" :description="stepDescriptions.upload" />
+          <el-step title="创建任务" :description="stepDescriptions.create" />
+          <el-step title="人脸检测" :description="stepDescriptions.detect" />
+          <el-step title="特征比对" :description="stepDescriptions.match" />
+          <el-step title="时序分析" :description="stepDescriptions.analyze" />
+        </el-steps>
+
+        <!-- 视频预览缩略图 -->
+        <div class="video-preview" v-if="videoPreviewUrl">
+          <div class="preview-wrapper">
+            <video :src="videoPreviewUrl" muted autoplay loop></video>
+            <div class="video-duration" v-if="videoDuration">
+              {{ formatDuration(videoDuration) }}
+            </div>
+          </div>
+        </div>
+
+        <!-- 进度信息卡 -->
+        <div class="progress-card">
+          <div class="progress-header">
+            <span class="progress-title">{{ progressTitle }}</span>
+            <el-tag :type="statusTagType" size="small">{{ statusText }}</el-tag>
+          </div>
+
+          <div class="progress-body">
+            <div class="progress-bar-wrapper">
+              <el-progress
+                :percentage="progress"
+                :status="progressStatus"
+                :stroke-width="12"
+                striped
+                striped-flow
+                :duration="10"
+              />
+            </div>
+            <div class="progress-stats">
+              <div class="stat-item">
+                <span class="stat-label">分析进度</span>
+                <span class="stat-value">{{ progress.toFixed(1) }}%</span>
+              </div>
+              <div class="stat-item" v-if="elapsedTime">
+                <span class="stat-label">已用时间</span>
+                <span class="stat-value">{{ formatDuration(elapsedTime) }}</span>
+              </div>
+              <div class="stat-item" v-if="estimatedTime">
+                <span class="stat-label">预计剩余</span>
+                <span class="stat-value">{{ formatDuration(estimatedTime) }}</span>
+              </div>
+            </div>
+          </div>
+
+          <div class="progress-detail" v-if="currentStageInfo">
+            <el-icon class="detail-icon"><InfoFilled /></el-icon>
+            <span>{{ currentStageInfo }}</span>
+          </div>
+        </div>
+
+        <!-- 人脸检测状态 -->
+        <div class="face-status" v-if="detectedFaces.length > 0">
+          <div class="face-status-title">
+            <el-icon><User /></el-icon>
+            <span>已识别到 {{ detectedFaces.length }} 个人脸</span>
+          </div>
+          <div class="face-avatars">
+            <div
+              v-for="face in detectedFaces"
+              :key="face.faceId"
+              class="face-avatar-item"
+            >
+              <el-avatar :size="36" :src="face.imageUrl">
+                {{ face.name?.charAt(0) || '?' }}
+              </el-avatar>
+              <span class="face-avatar-name">{{ face.name || '未知' }}</span>
+            </div>
+          </div>
+        </div>
       </div>
+
       <template #footer>
-        <el-button @click="cancelAnalysis" :disabled="!currentTaskId">
-          取消
-        </el-button>
-        <el-button
-          type="primary"
-          @click="viewResult"
-          :disabled="progress < 100"
-        >
-          查看结果
-        </el-button>
+        <div class="dialog-footer">
+          <el-button @click="goToTaskList" type="info" plain>
+            <el-icon><List /></el-icon>
+            任务列表
+          </el-button>
+          <div class="footer-right">
+            <el-button @click="cancelAnalysis" :disabled="!canCancel">
+              取消
+            </el-button>
+            <el-button
+              type="primary"
+              @click="viewResult"
+              :disabled="progress < 100"
+            >
+              查看结果
+            </el-button>
+          </div>
+        </div>
       </template>
     </el-dialog>
   </div>
@@ -151,6 +231,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
+import { InfoFilled, User, List, CircleCheck } from '@element-plus/icons-vue'
 import { useAppStore } from '@/stores/app'
 import VideoUpload from '@/components/VideoUpload.vue'
 import { uploadVideo, registerTempFace } from '@/api/video'
@@ -184,6 +265,65 @@ const progressText = ref('准备中...')
 const progressStatus = ref<'success' | 'exception' | 'warning' | undefined>(undefined)
 const currentTaskId = ref<string | null>(null)
 let progressTimer: number | null = null
+
+// 时间轴相关
+const currentStep = ref(0)
+const videoPreviewUrl = ref<string | null>(null)
+const videoDuration = ref<number>(0)
+const startTime = ref<number>(0)
+const elapsedTime = ref<number>(0)
+const estimatedTime = ref<number>(0)
+const currentStageInfo = ref<string>('')
+
+// 已检测到的人脸
+interface DetectedFace {
+  faceId: string
+  name: string
+  imageUrl?: string
+}
+const detectedFaces = ref<DetectedFace[]>([])
+
+// 步骤描述
+const stepDescriptions = ref({
+  upload: '等待开始',
+  create: '等待中',
+  detect: '等待中',
+  match: '等待中',
+  analyze: '等待中'
+})
+
+// 进度标题
+const progressTitle = computed(() => {
+  switch (currentStep.value) {
+    case 0: return '准备上传视频'
+    case 1: return '正在创建分析任务'
+    case 2: return '正在检测人脸'
+    case 3: return '正在比对特征'
+    case 4: return '正在进行时序分析'
+    default: return '分析中'
+  }
+})
+
+// 状态标签类型
+const statusTagType = computed(() => {
+  if (progress.value >= 100) return 'success'
+  if (progressStatus.value === 'exception') return 'danger'
+  if (progressStatus.value === 'warning') return 'warning'
+  return 'primary'
+})
+
+// 状态文本
+const statusText = computed(() => {
+  if (progress.value >= 100) return '已完成'
+  if (progressStatus.value === 'exception') return '失败'
+  if (progressStatus.value === 'warning') return '已取消'
+  return '处理中'
+})
+
+// 是否可取消
+const canCancel = computed(() => {
+  return currentTaskId.value && progress.value < 100 && progressStatus.value !== 'warning'
+})
 
 // 计算属性
 const canSubmit = computed(() => {
@@ -296,7 +436,20 @@ async function startAnalysis() {
     // 2. 合并人脸 ID
     const allFaceIds = [...selectedFaceIds.value, ...tempFaceIds]
 
-    // 3. 上传视频并创建分析任务
+    // 3. 创建视频预览 URL
+    videoPreviewUrl.value = URL.createObjectURL(selectedFile.value)
+
+    // 获取视频时长
+    const videoEl = document.createElement('video')
+    videoEl.src = videoPreviewUrl.value
+    await new Promise<void>((resolve) => {
+      videoEl.onloadedmetadata = () => {
+        videoDuration.value = videoEl.duration
+        resolve()
+      }
+    })
+
+    // 4. 上传视频并创建分析任务
     const formData = new FormData()
     formData.append('file', selectedFile.value)
     const uploadRes = await uploadVideo({
@@ -308,8 +461,34 @@ async function startAnalysis() {
       throw new Error('视频上传或任务创建失败')
     }
 
-    // 4. 显示进度
+    // 5. 保存任务 ID 到 store 以便在任务列表中继续监控
     currentTaskId.value = uploadRes.data.task_id
+    const now = new Date().toISOString()
+    store.currentTask = {
+      id: currentTaskId.value,
+      status: 'pending',
+      progress: 0,
+      created_at: now,
+      updated_at: now,
+      face_ids: allFaceIds
+    }
+
+    // 6. 重置时间轴状态
+    currentStep.value = 0
+    stepDescriptions.value = {
+      upload: '已完成',
+      create: '处理中',
+      detect: '等待中',
+      match: '等待中',
+      analyze: '等待中'
+    }
+    detectedFaces.value = []
+    startTime.value = Date.now()
+    elapsedTime.value = 0
+    estimatedTime.value = 0
+    currentStageInfo.value = '正在创建分析任务...'
+
+    // 7. 显示进度
     showProgress.value = true
     progress.value = 0
     progressText.value = '正在初始化...'
@@ -318,6 +497,11 @@ async function startAnalysis() {
   } catch (error) {
     console.error('启动分析失败:', error)
     ElMessage.error('启动分析失败，请重试')
+    // 清理预览 URL
+    if (videoPreviewUrl.value) {
+      URL.revokeObjectURL(videoPreviewUrl.value)
+      videoPreviewUrl.value = null
+    }
   } finally {
     loading.value = false
   }
@@ -334,27 +518,134 @@ function startProgressCheck() {
 
       const task = res.data
       progress.value = task.progress
+      store.currentTask = task
+
+      // 计算已用时间
+      if (startTime.value > 0) {
+        elapsedTime.value = (Date.now() - startTime.value) / 1000
+        // 估算剩余时间
+        if (task.progress > 5 && task.progress < 100) {
+          const totalEstimated = (elapsedTime.value / task.progress) * 100
+          estimatedTime.value = Math.max(0, totalEstimated - elapsedTime.value)
+        }
+      }
+
+      // 更新当前步骤和描述
+      updateTimelineStep(task)
 
       if (task.status === 'completed') {
         progress.value = 100
         progressStatus.value = 'success'
         progressText.value = '分析完成！'
+        currentStageInfo.value = '分析已完成，可以查看结果'
+        currentStep.value = 4
+        stepDescriptions.value = {
+          upload: '已完成',
+          create: '已完成',
+          detect: '已完成',
+          match: '已完成',
+          analyze: '已完成'
+        }
         stopProgressCheck()
+        // 自动跳转到结果页面（可选）
+        // 清理预览 URL 但保留任务 ID
+        cleanupVideoPreview()
       } else if (task.status === 'cancelled') {
         progressStatus.value = 'warning'
         progressText.value = '分析已取消'
+        currentStageInfo.value = '任务已取消'
         stopProgressCheck()
       } else if (task.status === 'failed') {
         progressStatus.value = 'exception'
         progressText.value = '分析失败'
+        currentStageInfo.value = task.error_message || '分析过程中出现错误'
         stopProgressCheck()
       } else if (task.status === 'processing' || task.status === 'running') {
         progressText.value = `正在分析... ${task.progress.toFixed(1)}%`
+      } else if (task.status === 'pending') {
+        progressText.value = '等待开始...'
+        currentStageInfo.value = '任务已创建，等待系统调度'
       }
     } catch (error) {
       console.error('获取任务状态失败:', error)
     }
   }, 1000)
+}
+
+function updateTimelineStep(task: any) {
+  const progressValue = task.progress
+  const newStep = Math.min(4, Math.floor(progressValue / 20))
+  currentStep.value = newStep
+
+  if (progressValue < 20) {
+    currentStageInfo.value = '正在创建分析任务...'
+    stepDescriptions.value = {
+      upload: '已完成',
+      create: '处理中',
+      detect: '等待中',
+      match: '等待中',
+      analyze: '等待中'
+    }
+  } else if (progressValue < 40) {
+    currentStageInfo.value = '正在检测视频中的人脸...'
+    stepDescriptions.value = {
+      upload: '已完成',
+      create: '已完成',
+      detect: '处理中',
+      match: '等待中',
+      analyze: '等待中'
+    }
+  } else if (progressValue < 60) {
+    currentStageInfo.value = '正在提取人脸特征...'
+    stepDescriptions.value = {
+      upload: '已完成',
+      create: '已完成',
+      detect: '已完成',
+      match: '处理中',
+      analyze: '等待中'
+    }
+  } else if (progressValue < 80) {
+    currentStageInfo.value = '正在与目标人脸进行比对...'
+    stepDescriptions.value = {
+      upload: '已完成',
+      create: '已完成',
+      detect: '已完成',
+      match: '已完成',
+      analyze: '处理中'
+    }
+  } else if (progressValue < 100) {
+    currentStageInfo.value = '正在进行时序分析和段合并...'
+    stepDescriptions.value = {
+      upload: '已完成',
+      create: '已完成',
+      detect: '已完成',
+      match: '已完成',
+      analyze: '处理中'
+    }
+  }
+}
+
+function cleanupVideoPreview() {
+  if (videoPreviewUrl.value) {
+    // 保留 URL 直到对话框关闭，方便用户回看
+  }
+}
+
+function goToTaskList() {
+  // 保存当前任务 ID 到 store，以便在任务列表中标记
+  if (currentTaskId.value) {
+    showProgress.value = false
+    // 跳转到任务列表
+    router.push('/tasks')
+  }
+}
+
+function handleDialogClose(done: () => void) {
+  // 如果任务还在进行中，提示用户
+  if (currentTaskId.value && progress.value < 100 && progressStatus.value !== 'warning') {
+    ElMessage.info('分析任务在后台继续运行，可在任务列表查看进度')
+  }
+  done()
 }
 
 function stopProgressCheck() {
@@ -370,11 +661,27 @@ async function cancelAnalysis() {
   try {
     await cancelTask(currentTaskId.value)
     ElMessage.success('已取消分析')
-    showProgress.value = false
+    progressStatus.value = 'warning'
+    progressText.value = '分析已取消'
+    currentStageInfo.value = '任务已取消，可关闭窗口'
     stopProgressCheck()
+    // 清理预览 URL
+    if (videoPreviewUrl.value) {
+      URL.revokeObjectURL(videoPreviewUrl.value)
+      videoPreviewUrl.value = null
+    }
   } catch (error) {
     ElMessage.error('取消失败')
   }
+}
+
+function formatDuration(seconds: number): string {
+  if (seconds < 60) {
+    return `${Math.floor(seconds)}秒`
+  }
+  const mins = Math.floor(seconds / 60)
+  const secs = Math.floor(seconds % 60)
+  return `${mins}分${secs}秒`
 }
 
 function viewResult() {
@@ -549,5 +856,157 @@ function handleReset() {
 .progress-text {
   margin-top: 16px;
   color: #606266;
+}
+
+/* 时间轴动画 */
+.timeline-container {
+  padding: 10px 0;
+}
+
+.video-preview {
+  margin: 20px auto;
+  max-width: 300px;
+}
+
+.preview-wrapper {
+  position: relative;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #000;
+}
+
+.preview-wrapper video {
+  width: 100%;
+  display: block;
+  max-height: 180px;
+  object-fit: contain;
+}
+
+.video-duration {
+  position: absolute;
+  bottom: 8px;
+  right: 8px;
+  background: rgba(0, 0, 0, 0.7);
+  color: #fff;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.progress-card {
+  background: #f5f7fa;
+  border-radius: 8px;
+  padding: 16px;
+  margin: 16px 0;
+}
+
+.progress-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.progress-title {
+  font-size: 15px;
+  font-weight: 600;
+  color: #303133;
+}
+
+.progress-body {
+  margin-bottom: 8px;
+}
+
+.progress-bar-wrapper {
+  margin-bottom: 12px;
+}
+
+.progress-stats {
+  display: flex;
+  justify-content: space-around;
+  gap: 16px;
+}
+
+.stat-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.stat-label {
+  font-size: 12px;
+  color: #909399;
+}
+
+.stat-value {
+  font-size: 14px;
+  font-weight: 600;
+  color: #409eff;
+}
+
+.progress-detail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: #ecf5ff;
+  border-radius: 4px;
+  font-size: 13px;
+  color: #409eff;
+}
+
+.detail-icon {
+  flex-shrink: 0;
+}
+
+.face-status {
+  margin-top: 16px;
+  padding: 12px;
+  background: #f0f9eb;
+  border-radius: 8px;
+}
+
+.face-status-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: #67c23a;
+  margin-bottom: 12px;
+}
+
+.face-avatars {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.face-avatar-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.face-avatar-name {
+  font-size: 11px;
+  color: #606266;
+  max-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dialog-footer {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+}
+
+.footer-right {
+  display: flex;
+  gap: 12px;
 }
 </style>

@@ -29,6 +29,20 @@ export const useAppStore = defineStore('app', () => {
     tasks.value.filter((t) => t.status === 'completed')
   )
 
+  function upsertTask(task: TaskInfo | null | undefined) {
+    if (!task) return
+
+    const index = tasks.value.findIndex((item) => item.id === task.id)
+    if (index >= 0) {
+      tasks.value[index] = {
+        ...tasks.value[index],
+        ...task
+      }
+    } else {
+      tasks.value.unshift(task)
+    }
+  }
+
   // 操作 - 人脸管理
   async function fetchFaces() {
     loading.value = true
@@ -96,6 +110,7 @@ export const useAppStore = defineStore('app', () => {
     try {
       const res = await getTask(taskId)
       currentTask.value = res.data
+      upsertTask(res.data)
       return res.data
     } catch (e) {
       error.value = (e as Error).message
@@ -145,6 +160,7 @@ export const useAppStore = defineStore('app', () => {
     fetchTasks,
     fetchTask,
     fetchTaskResult,
+    upsertTask,
     clearError
   }
 })

@@ -3,6 +3,7 @@
 使用 InsightFace 的 FaceAnalysis 模型进行人脸检测，并尽量复用识别 embedding。
 """
 import logging
+import threading
 from typing import List, Optional
 
 import cv2
@@ -10,6 +11,7 @@ import numpy as np
 from insightface.app import FaceAnalysis
 
 from app.config import settings
+from app.core.matcher import normalize_embedding
 
 logger = logging.getLogger(__name__)
 
@@ -41,29 +43,31 @@ class FaceDetector:
         self._det_thresh = det_thresh
         self._device_id = device_id
         self._app: Optional[FaceAnalysis] = None
+        self._lock = threading.RLock()
 
     def _ensure_initialized(self) -> FaceAnalysis:
         """延迟初始化 InsightFace 分析器。"""
-        if self._app is None:
-            logger.info(
-                "初始化 InsightFace FaceAnalysis (model=%s, det_size=%s, device=%d)",
-                settings.FACE_DETECTION_MODEL,
-                self._det_size,
-                self._device_id,
-            )
-            self._app = FaceAnalysis(
-                name=settings.FACE_DETECTION_MODEL,
-                # 直接加载 recognition，避免视频分析时逐脸再次跑 extract_embedding。
-                allowed_modules=["detection", "recognition"],
-                providers=self._get_providers(),
-                root=settings.INSIGHTFACE_MODELS_ROOT,
-            )
-            self._app.prepare(
-                ctx_id=self._device_id,
-                det_size=self._det_size,
-                det_thresh=self._det_thresh,
-            )
-            logger.info("InsightFace 检测器初始化完成")
+        with self._lock:
+            if self._app is None:
+                logger.info(
+                    "初始化 InsightFace FaceAnalysis (model=%s, det_size=%s, device=%d)",
+                    settings.FACE_DETECTION_MODEL,
+                    self._det_size,
+                    self._device_id,
+                )
+                self._app = FaceAnalysis(
+                    name=settings.FACE_DETECTION_MODEL,
+                    # 直接加载 recognition，避免视频分析时逐脸再次跑 extract_embedding。
+                    allowed_modules=["detection", "recognition"],
+                    providers=self._get_providers(),
+                    root=settings.INSIGHTFACE_MODELS_ROOT,
+                )
+                self._app.prepare(
+                    ctx_id=self._device_id,
+                    det_size=self._det_size,
+                    det_thresh=self._det_thresh,
+                )
+                logger.info("InsightFace 检测器初始化完成")
         return self._app
 
     def _get_providers(self) -> List[str]:
@@ -91,16 +95,22 @@ class FaceDetector:
             return []
 
         app = self._ensure_initialized()
-        faces = app.get(image)
+        with self._lock:
+            faces = app.get(image)
 
         results = []
         for face in faces:
+            embedding = getattr(face, "normed_embedding", None)
+            if embedding is None:
+                embedding = normalize_embedding(getattr(face, "embedding", None))
+            else:
+                embedding = np.asarray(embedding, dtype=np.float32)
             results.append(
                 {
                     "bbox": face.bbox.astype(np.float32),
                     "kps": face.kps.astype(np.float32),
                     "det_score": float(face.det_score),
-                    "embedding": getattr(face, "embedding", None),
+                    "embedding": embedding,
                     "age": getattr(face, "age", None),
                     "gender": getattr(face, "gender", None),
                 }
@@ -163,12 +173,14 @@ class FaceDetector:
 
     def release(self):
         """释放检测器资源"""
-        self._app = None
+        with self._lock:
+            self._app = None
         logger.info("检测器资源已释放")
 
 
 # 模块级单例缓存，按 det_size / device 复用
 _detectors: dict[tuple[tuple[int, int], int, float], FaceDetector] = {}
+_detectors_lock = threading.RLock()
 
 
 def get_detector(
@@ -182,14 +194,15 @@ def get_detector(
         from app.config import settings
         device_id = settings.FACE_DEVICE_ID
     key = (det_size, device_id, det_thresh)
-    detector = _detectors.get(key)
-    if detector is None:
-        detector = FaceDetector(
-            det_size=det_size,
-            det_thresh=det_thresh,
-            device_id=device_id,
-        )
-        _detectors[key] = detector
+    with _detectors_lock:
+        detector = _detectors.get(key)
+        if detector is None:
+            detector = FaceDetector(
+                det_size=det_size,
+                det_thresh=det_thresh,
+                device_id=device_id,
+            )
+            _detectors[key] = detector
     return detector
 
 

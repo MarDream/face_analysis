@@ -3,6 +3,7 @@
 使用 InsightFace 的 ArcFace 模型提取 512 维人脸特征向量
 """
 import logging
+import threading
 from typing import List, Optional
 
 import cv2
@@ -10,6 +11,7 @@ import numpy as np
 from insightface.app import FaceAnalysis
 
 from app.config import settings
+from app.core.matcher import normalize_embedding
 
 logger = logging.getLogger(__name__)
 
@@ -40,26 +42,28 @@ class FaceExtractor:
         self._det_size = det_size
         self._device_id = device_id
         self._app: Optional[FaceAnalysis] = None
+        self._lock = threading.RLock()
 
     def _ensure_initialized(self) -> FaceAnalysis:
         """延迟初始化 InsightFace 分析器（包含检测+识别模块）"""
-        if self._app is None:
-            logger.info(
-                "初始化 InsightFace 提取器 (recognition=%s, device=%d)",
-                settings.FACE_RECOGNITION_MODEL,
-                self._device_id,
-            )
-            self._app = FaceAnalysis(
-                name=settings.FACE_RECOGNITION_MODEL,
-                allowed_modules=["detection", "recognition"],
-                providers=self._get_providers(),
-                root=settings.INSIGHTFACE_MODELS_ROOT,
-            )
-            self._app.prepare(
-                ctx_id=self._device_id,
-                det_size=self._det_size,
-            )
-            logger.info("InsightFace 提取器初始化完成")
+        with self._lock:
+            if self._app is None:
+                logger.info(
+                    "初始化 InsightFace 提取器 (recognition=%s, device=%d)",
+                    settings.FACE_RECOGNITION_MODEL,
+                    self._device_id,
+                )
+                self._app = FaceAnalysis(
+                    name=settings.FACE_RECOGNITION_MODEL,
+                    allowed_modules=["detection", "recognition"],
+                    providers=self._get_providers(),
+                    root=settings.INSIGHTFACE_MODELS_ROOT,
+                )
+                self._app.prepare(
+                    ctx_id=self._device_id,
+                    det_size=self._det_size,
+                )
+                logger.info("InsightFace 提取器初始化完成")
         return self._app
 
     def _get_providers(self) -> List[str]:
@@ -98,7 +102,8 @@ class FaceExtractor:
 
         # 否则通过 InsightFace 重新提取
         app = self._ensure_initialized()
-        faces = app.get(image)
+        with self._lock:
+            faces = app.get(image)
 
         if not faces:
             raise ValueError("在给定图像中未检测到人脸，无法提取特征")
@@ -154,11 +159,10 @@ class FaceExtractor:
         Returns:
             L2 归一化后的特征向量
         """
-        norm = np.linalg.norm(embedding)
-        if norm < 1e-6:
-            logger.warning("特征向量范数接近零，返回零向量")
-            return np.zeros_like(embedding)
-        return (embedding / norm).astype(np.float32)
+        normalized = normalize_embedding(embedding)
+        if normalized is None:
+            return np.zeros_like(embedding, dtype=np.float32)
+        return normalized
 
     @staticmethod
     def _compute_iou(bbox1: np.ndarray, bbox2: np.ndarray) -> float:
@@ -188,21 +192,24 @@ class FaceExtractor:
 
     def release(self):
         """释放提取器资源"""
-        self._app = None
+        with self._lock:
+            self._app = None
         logger.info("提取器资源已释放")
 
 
 # 模块级单例，延迟初始化
 _extractor: Optional[FaceExtractor] = None
+_extractor_lock = threading.RLock()
 
 
 def get_extractor() -> FaceExtractor:
     """获取全局特征提取器单例"""
     global _extractor
-    if _extractor is None:
-        from app.config import settings
-        # 使用配置中的设备 ID（GPU 或 CPU）
-        _extractor = FaceExtractor(device_id=settings.FACE_DEVICE_ID)
+    with _extractor_lock:
+        if _extractor is None:
+            from app.config import settings
+            # 使用配置中的设备 ID（GPU 或 CPU）
+            _extractor = FaceExtractor(device_id=settings.FACE_DEVICE_ID)
     return _extractor
 
 
@@ -223,7 +230,8 @@ def extract_embedding(image: np.ndarray) -> Optional[np.ndarray]:
     app = extractor._ensure_initialized()
 
     # 使用 ArcFace 一次性检测并提取特征
-    faces = app.get(image)
+    with extractor._lock:
+        faces = app.get(image)
 
     if not faces:
         logger.warning("未检测到人脸")
