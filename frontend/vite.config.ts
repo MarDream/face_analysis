@@ -12,10 +12,15 @@ export default defineConfig({
     }
   },
   server: {
-    port: 5172,
+    port: 5173,  // 改为 5173（Vite 默认端口）
     proxy: {
       '/api': {
-        target: 'http://localhost:8000',
+        target: 'http://127.0.0.1:8002',
+        changeOrigin: true
+      },
+      '/ws': {
+        target: 'ws://127.0.0.1:8002',
+        ws: true,
         changeOrigin: true
       }
     }

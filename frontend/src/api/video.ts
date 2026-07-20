@@ -15,10 +15,11 @@ export async function registerTempFace(name: string, file: File): Promise<string
           image: base64,
           metadata: { temp: true }
         })
-        if (res.data.code === 0 && res.data.data) {
-          resolve(res.data.data.id)
+        // 拦截器已解包，res 已经是 data 部分
+        if (res.code === 0 && res.data) {
+          resolve(res.data.id)
         } else {
-          reject(new Error(res.data.message || '注册失败'))
+          reject(new Error(res.message || '注册失败'))
         }
       } catch (error) {
         reject(error)
@@ -47,7 +48,7 @@ export function uploadVideo(params: {
         options: params.options ? JSON.stringify(params.options) : undefined
       }
     })
-    .then((res) => res.data)
+    .then((res) => res)
 }
 
 /**

@@ -17,9 +17,19 @@ pydantic-settings==2.1.0
 
 # 人脸识别
 insightface==0.7.3
-onnxruntime==1.16.3
+# ONNX Runtime - 选装其一即可（不可同时安装）
+# 1) GPU 环境（有 NVIDIA GPU + CUDA）：装 onnxruntime-gpu，支持 CUDA / TensorRT 加速
+#    pip install onnxruntime-gpu==1.16.3
+# 2) CPU 环境：装普通 onnxruntime
+#    pip install onnxruntime==1.16.3
+# torch_models.py 会自动检测当前安装的版本，有 CUDA 就用 GPU，否则降级到 CPU
+onnxruntime>=1.16.3
 opencv-python==4.8.1.78
 numpy==1.26.2
+
+# PyTorch (PyTorch 后端可选启用)
+torch>=2.0.0
+torchvision>=0.15.0
 
 # 图像处理
 Pillow==10.1.0
@@ -28,3 +38,6 @@ Pillow==10.1.0
 python-jose[cryptography]==3.3.0
 passlib[bcrypt]==1.7.4
 aiofiles==23.2.1
+
+# 对象存储
+minio==7.2.3

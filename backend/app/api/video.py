@@ -20,6 +20,7 @@ from app.models.task import Task
 from app.models.face import Face
 from app.schemas.task import TaskCreateResponse
 from app.config import settings
+from app.core.auth import get_current_user
 from app.utils.file_hash import calculate_file_hash, get_file_extension
 
 logger = logging.getLogger(__name__)
@@ -27,7 +28,11 @@ logger = logging.getLogger(__name__)
 # 线程池，用于运行包含同步 CV2 操作的 process_video
 _executor = ThreadPoolExecutor(max_workers=settings.MAX_WORKERS if hasattr(settings, "MAX_WORKERS") else 2)
 
-router = APIRouter(prefix="/api/v1/video", tags=["视频分析"])
+router = APIRouter(
+    prefix="/api/v1/video",
+    tags=["视频分析"],
+    dependencies=[Depends(get_current_user)],
+)
 
 
 def _process_video_sync(task_id: str) -> None:
@@ -68,6 +73,37 @@ async def _start_background_process(task_id: str) -> None:
     logger.info(f"视频分析任务已后台启动: task_id={task_id}")
 
 
+def _normalize_storage_object_name(video_path: str, bucket: str | None = None) -> str:
+    """把 DB 中保存的路径归一为存储对象名。"""
+    if video_path.startswith("minio://"):
+        video_path = video_path[len("minio://"):]
+    if bucket and video_path.startswith(f"{bucket}/"):
+        return video_path[len(bucket) + 1:]
+    return video_path
+
+
+async def _stored_video_available(video_path: str | None) -> bool:
+    """检查历史任务的视频文件是否仍可用于复用。"""
+    if not video_path:
+        return False
+    if os.path.exists(video_path):
+        return True
+
+    try:
+        from app.services.storage_service import get_storage
+        storage = get_storage()
+        object_name = _normalize_storage_object_name(
+            video_path, getattr(storage, "bucket", None)
+        )
+        return await asyncio.wait_for(
+            asyncio.to_thread(storage.exists, object_name),
+            timeout=3.0,
+        )
+    except Exception as e:
+        logger.warning(f"历史视频路径不可复用: path={video_path}, reason={e}")
+        return False
+
+
 class AnalyzeRequest(BaseModel):
     """视频分析请求体"""
     video_url: Optional[str] = Field(None, description="视频 URL")
@@ -102,7 +138,20 @@ async def analyze_video(
     )
     db.add(task)
     await db.flush()
+    # 尝试读取本地文件元信息（URL 路径无法读取时由 backfill 兜底）
+    try:
+        if os.path.isfile(task.video_path):
+            from app.api.task import get_video_info
+            info = get_video_info(task.video_path)
+            if info:
+                task.video_size_bytes = os.path.getsize(task.video_path)
+                task.video_duration = info.get("duration")
+                task.video_resolution = info.get("resolution")
+                await db.flush()
+    except Exception as e:
+        logger.debug(f"读取视频元信息失败（不影响任务创建）: {e}")
     await db.refresh(task)
+    await db.commit()
 
     # 后台启动视频分析，不阻塞 API 响应
     await _start_background_process(task.id)
@@ -152,32 +201,26 @@ async def upload_video(
     if missing:
         raise HTTPException(status_code=400, detail=f"以下人脸 ID 不存在: {missing}")
 
-    # 保存上传文件到临时位置
     video_id = str(uuid.uuid4())
-    upload_dir = os.path.join(settings.UPLOAD_DIR, "videos")
-    os.makedirs(upload_dir, exist_ok=True)
 
-    ext = get_file_extension(file.filename or ".mp4")
-    temp_path = os.path.join(upload_dir, f"temp_{video_id}{ext}")
+    # 读取文件内容到内存
+    file_data = await file.read()
 
-    # 先写入临时文件
-    async with aiofiles.open(temp_path, "wb") as f:
-        while chunk := await file.read(1024 * 1024):  # 1MB chunks
-            await f.write(chunk)
-
-    # 计算视频哈希值
+    # 计算视频哈希值（用于去重检测）
+    import tempfile
+    with tempfile.NamedTemporaryFile(delete=False, suffix=get_file_extension(file.filename or ".mp4")) as tmp:
+        tmp.write(file_data)
+        temp_path = tmp.name
     file_hash = calculate_file_hash(temp_path, algorithm="sha256")
+    os.unlink(temp_path)
 
-    # 检查是否已存在相同哈希的视频（重复上传）
+    # 检查是否已存在相同哈希的视频（重复上传）- 只取最新的一条记录
     existing = await db.execute(
-        select(Task).where(Task.video_hash == file_hash)
+        select(Task).where(Task.video_hash == file_hash).order_by(Task.created_at.desc()).limit(1)
     )
     existing_task = existing.scalar_one_or_none()
 
-    if existing_task:
-        # 删除临时文件，复用现有视频
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
+    if existing_task and await _stored_video_available(existing_task.video_path):
         logger.info(f"检测到重复视频，哈希={file_hash[:16]}...，复用现有记录: {existing_task.id}")
 
         # 创建新任务，但复用现有视频路径
@@ -186,6 +229,9 @@ async def upload_video(
             status="pending",
             video_path=existing_task.video_path,
             video_name=file.filename,
+            video_size_bytes=existing_task.video_size_bytes,
+            video_duration=existing_task.video_duration,
+            video_resolution=existing_task.video_resolution,
             video_hash=file_hash,
             face_ids=parsed_face_id_strings,
             options=parsed_options,
@@ -193,6 +239,7 @@ async def upload_video(
         db.add(task)
         await db.flush()
         await db.refresh(task)
+        await db.commit()
 
         # 后台启动视频分析
         await _start_background_process(task.id)
@@ -206,24 +253,26 @@ async def upload_video(
             },
             message="视频已存在，复用现有文件",
         )
+    elif existing_task:
+        logger.warning(
+            "检测到重复视频但原文件不可用，改为重新上传: "
+            f"existing_task_id={existing_task.id}, path={existing_task.video_path}"
+        )
 
-    # 新视频：移动到正式路径（使用哈希作为文件名的一部分避免重复）
-    # 保留原始扩展名，但用哈希值作为主文件名
-    final_path = os.path.join(upload_dir, f"{file_hash[:16]}{ext}")
+    # 新视频：通过存储服务上传
+    from app.services.storage_service import upload_file
 
-    # 如果同名文件已存在（哈希碰撞极低），删除临时文件
-    if os.path.exists(final_path):
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-    else:
-        # 移动临时文件到正式路径
-        os.rename(temp_path, final_path)
+    storage_path, access_url = await upload_file(
+        file_data=file_data,
+        filename=file.filename or "video.mp4",
+        subdir="videos",
+    )
 
     # 创建任务
     task = Task(
         id=video_id,
         status="pending",
-        video_path=final_path,
+        video_path=storage_path,  # 存储路径（本地路径或 MinIO 对象名）
         video_name=file.filename,
         video_hash=file_hash,
         face_ids=parsed_face_id_strings,
@@ -231,7 +280,20 @@ async def upload_video(
     )
     db.add(task)
     await db.flush()
+    # 上传后立即读取本地文件的元信息（仅本地模式有效；MinIO 模式由 backfill 兜底）
+    try:
+        if os.path.isfile(storage_path):
+            task.video_size_bytes = os.path.getsize(storage_path)
+            from app.api.task import get_video_info
+            info = get_video_info(storage_path)
+            if info:
+                task.video_duration = info.get("duration")
+                task.video_resolution = info.get("resolution")
+            await db.flush()
+    except Exception as e:
+        logger.debug(f"读取上传视频元信息失败（不影响任务创建）: {e}")
     await db.refresh(task)
+    await db.commit()
 
     # 后台启动视频分析，不阻塞 API 响应
     await _start_background_process(task.id)

@@ -15,35 +15,18 @@
       <template #header>
         <div class="card-header">
           <span>选择已注册人脸</span>
-          <el-button type="primary" text @click="refreshFaces">
-            <el-icon><Refresh /></el-icon>
-            刷新
-          </el-button>
         </div>
       </template>
 
-      <div v-if="faces.length === 0" class="empty-tip">
-        <el-empty description="暂未注册人脸">
-          <el-button type="primary" @click="goToRegister">去注册</el-button>
-        </el-empty>
-      </div>
+      <FaceSelector
+        v-model="selectedFaceIds"
+        @change="handleFaceChange"
+      />
 
-      <div v-else class="face-grid">
-        <div
-          v-for="face in faces"
-          :key="face.id"
-          class="face-item"
-          :class="{ selected: selectedFaceIds.includes(face.id) }"
-          @click="toggleFace(face.id)"
-        >
-          <el-avatar :size="64" :src="face.image_url">
-            {{ face.name?.charAt(0) }}
-          </el-avatar>
-          <div class="face-name">{{ face.name }}</div>
-          <el-icon v-if="selectedFaceIds.includes(face.id)" class="check-icon">
-            <CircleCheck />
-          </el-icon>
-        </div>
+      <div v-if="selectedFaceIds.length === 0 && tempFaces.length === 0" class="empty-tip">
+        <el-icon class="tip-icon"><Warning /></el-icon>
+        <span>暂无人脸，请先</span>
+        <el-button type="primary" link @click="goToRegister">去注册</el-button>
       </div>
     </el-card>
 
@@ -60,10 +43,17 @@
       </template>
 
       <div class="temp-face-upload">
-        <div class="upload-area" @click="triggerTempUpload">
+        <div
+          class="upload-area"
+          :class="{ 'drag-over': isDragging }"
+          @click="triggerTempUpload"
+          @dragover.prevent="handleDragOver"
+          @dragleave.prevent="handleDragLeave"
+          @drop.prevent="handleDrop"
+        >
           <el-icon class="upload-icon"><UploadFilled /></el-icon>
           <div class="upload-text">点击上传人脸照片</div>
-          <div class="upload-hint">支持 JPG、PNG 格式</div>
+          <div class="upload-hint">支持 JPG、PNG 格式，也可拖拽文件到此处</div>
           <input
             ref="tempFileInput"
             type="file"
@@ -228,25 +218,26 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from 'vue'
+import { ref, computed, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
-import { InfoFilled, User, List, CircleCheck } from '@element-plus/icons-vue'
+import { InfoFilled, User, List, Warning } from '@element-plus/icons-vue'
 import { useAppStore } from '@/stores/app'
 import VideoUpload from '@/components/VideoUpload.vue'
+import FaceSelector from '@/components/FaceSelector.vue'
 import { uploadVideo, registerTempFace } from '@/api/video'
 import { getTask, cancelTask } from '@/api/task'
 import type { FaceInfo } from '@/types'
 
 const router = useRouter()
-const store = useAppStore()
 const videoUploadRef = ref<InstanceType<typeof VideoUpload> | null>(null)
 const tempFileInput = ref<HTMLInputElement | null>(null)
+const store = useAppStore()
 
 const loading = ref(false)
 const selectedFile = ref<File | null>(null)
 const selectedFaceIds = ref<string[]>([])
-const faces = ref<FaceInfo[]>([])
+const selectedFaces = ref<FaceInfo[]>([])
 
 // 临时人脸
 interface TempFace {
@@ -257,6 +248,9 @@ interface TempFace {
   selected: boolean
 }
 const tempFaces = ref<TempFace[]>([])
+
+// 拖拽相关
+const isDragging = ref(false)
 
 // 进度相关
 const showProgress = ref(false)
@@ -332,34 +326,16 @@ const canSubmit = computed(() => {
   return selectedFile.value && (hasRegistered || hasTemp)
 })
 
-onMounted(() => {
-  refreshFaces()
-})
-
 onUnmounted(() => {
   stopProgressCheck()
 })
 
-async function refreshFaces() {
-  try {
-    await store.fetchFaces()
-    faces.value = store.faces
-  } catch (error) {
-    console.error('获取人脸列表失败:', error)
-  }
+function handleFaceChange(faces: FaceInfo[]) {
+  selectedFaces.value = faces
 }
 
 function handleVideoChange(file: File | null) {
   selectedFile.value = file
-}
-
-function toggleFace(faceId: string) {
-  const index = selectedFaceIds.value.indexOf(faceId)
-  if (index === -1) {
-    selectedFaceIds.value.push(faceId)
-  } else {
-    selectedFaceIds.value.splice(index, 1)
-  }
 }
 
 // 临时人脸上传
@@ -371,7 +347,36 @@ async function handleTempFileChange(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   if (!file) return
+  await processTempFile(file)
+  // 清空 input 以便重复选择同一文件
+  input.value = ''
+}
 
+function handleDragOver(event: DragEvent) {
+  if (event.dataTransfer?.types.includes('Files')) {
+    isDragging.value = true
+  }
+}
+
+function handleDragLeave(_event: DragEvent) {
+  isDragging.value = false
+}
+
+function handleDrop(event: DragEvent) {
+  isDragging.value = false
+  const files = event.dataTransfer?.files
+  if (!files || files.length === 0) return
+
+  // 处理所有拖拽的文件
+  for (let i = 0; i < files.length; i++) {
+    const file = files[i]
+    if (file.type.startsWith('image/')) {
+      processTempFile(file)
+    }
+  }
+}
+
+async function processTempFile(file: File) {
   // 生成预览
   const reader = new FileReader()
   reader.onload = (e) => {
@@ -387,9 +392,6 @@ async function handleTempFileChange(event: Event) {
       preview,
       selected: true // 默认选中
     })
-
-    // 清空 input 以便重复选择同一文件
-    input.value = ''
   }
   reader.readAsDataURL(file)
 }
@@ -457,12 +459,12 @@ async function startAnalysis() {
       faceIds: allFaceIds
     })
 
-    if (!uploadRes.data) {
+    if (!uploadRes) {
       throw new Error('视频上传或任务创建失败')
     }
 
     // 5. 保存任务 ID 到 store 以便在任务列表中继续监控
-    currentTaskId.value = uploadRes.data.task_id
+    currentTaskId.value = uploadRes.task_id
     const now = new Date().toISOString()
     store.currentTask = {
       id: currentTaskId.value,
@@ -513,10 +515,8 @@ function startProgressCheck() {
     if (!currentTaskId.value) return
 
     try {
-      const res = await getTask(currentTaskId.value)
-      if (!res.data) return
-
-      const task = res.data
+      const task = await getTask(currentTaskId.value)
+      if (!task) return
       progress.value = task.progress
       store.currentTask = task
 
@@ -640,12 +640,11 @@ function goToTaskList() {
   }
 }
 
-function handleDialogClose(done: () => void) {
+function handleDialogClose() {
   // 如果任务还在进行中，提示用户
   if (currentTaskId.value && progress.value < 100 && progressStatus.value !== 'warning') {
     ElMessage.info('分析任务在后台继续运行，可在任务列表查看进度')
   }
-  done()
 }
 
 function stopProgressCheck() {
@@ -670,8 +669,13 @@ async function cancelAnalysis() {
       URL.revokeObjectURL(videoPreviewUrl.value)
       videoPreviewUrl.value = null
     }
-  } catch (error) {
-    ElMessage.error('取消失败')
+  } catch (error: any) {
+    // 忽略已完成的错误
+    if (error?.response?.data?.detail?.includes('已完成') || error?.message?.includes('400')) {
+      ElMessage.info('任务已完成')
+    } else {
+      ElMessage.error('取消失败')
+    }
   }
 }
 
@@ -721,68 +725,18 @@ function handleReset() {
 }
 
 .empty-tip {
-  padding: 40px 0;
-}
-
-.face-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
-  gap: 16px;
-  padding: 16px 0;
-}
-
-.face-item {
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 8px;
-  padding: 12px;
-  border: 2px solid transparent;
-  border-radius: 10px;
-  cursor: pointer;
-  transition: all 0.3s;
-  position: relative;
-}
-
-.face-item:hover {
-  background-color: #f5f7fa;
-  border-color: #e4e7ed;
-}
-
-.face-item.selected {
-  background-color: #ecf5ff;
-  border-color: #409eff;
-}
-
-.face-name {
+  gap: 6px;
+  padding: 12px 16px;
+  background: #fdf6ec;
+  border-radius: 6px;
   font-size: 13px;
-  color: #303133;
-  text-align: center;
-  max-width: 100px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: #e6a23c;
 }
 
-.check-icon {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  font-size: 18px;
-  color: #409eff;
-}
-
-.remove-icon {
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  font-size: 14px;
-  color: #909399;
-  cursor: pointer;
-}
-
-.remove-icon:hover {
-  color: #f56c6c;
+.tip-icon {
+  font-size: 16px;
 }
 
 /* 临时人脸上传区域 */
@@ -806,6 +760,13 @@ function handleReset() {
 .upload-area:hover {
   border-color: #409eff;
   background-color: #f5f7fa;
+}
+
+.upload-area.drag-over {
+  border-color: #409eff;
+  background-color: #ecf5ff;
+  border-style: solid;
+  transform: scale(1.02);
 }
 
 .upload-icon {
